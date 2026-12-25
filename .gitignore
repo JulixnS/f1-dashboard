@@ -1,3 +1,18 @@
-.env
+# === Python ===
 .venv/
 __pycache__/
+*.pyc
+
+# === Secrets ===
+.env
+.databrickscfg
+
+# === Databricks ===
+.databricks/
+
+# === Local data ===
+*.csv
+*.jsonl
+
+# === Notes ===
+plan.md
