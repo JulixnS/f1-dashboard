@@ -1,59 +1,43 @@
+import json
+import io
 import requests
-import os
-import psycopg
-from dotenv import load_dotenv
-from psycopg.types.json import Jsonb
-from pathlib import Path 
+from databricks.connect import DatabricksSession
+from databricks.sdk import WorkspaceClient
+from datetime import datetime, timezone
 
 BASE_URL = "https://api.openf1.org/v1"
-load_dotenv()
+LANDING = "/Volumes/f1/bronze/landing"
 
-# /sessions
-response = requests.get(f"{BASE_URL}/sessions")
-response.raise_for_status()
-data = response.json()
-print(f"Length: {len(data)}")
+spark = DatabricksSession.builder.getOrCreate()
+w = WorkspaceClient()
 
-with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    with conn.cursor() as cur:
-        before = cur.execute("SELECT COUNT(*) FROM raw.sessions").fetchone()[0]
-        cur.executemany("""
-            INSERT INTO raw.sessions (session_key, payload) VALUES (%s, %s)
-            ON CONFLICT (session_key) DO UPDATE
-            SET payload = EXCLUDED.payload,
-            fetched_at = now()
-            """,
-            [(record["session_key"],Jsonb(record)) for record in data]
-        )
-        after = cur.execute("SELECT COUNT(*) FROM raw.sessions").fetchone()[0]
+# === Helper Functions ===
 
-inserted = after - before
-updated = len(data) - inserted
+def fetch(endpoint:str) -> bytes:   #Making the api call and getting the csv
+    response = requests.get(
+        f"{BASE_URL}/{endpoint}",
+        params={"csv": "true"},
+        timeout=60
+    )
+    response.raise_for_status()
+    return response.content
 
-print(f"raw.sessions: {inserted} inserted, {updated} updated ({after} total)")
-
-with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    conn.execute(Path("transform/clean_sessions.sql").read_text())
+def upload(endpoint: str, data:bytes) -> str:  #upload the csv file to /Volumes
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = f"{LANDING}/{endpoint}/{endpoint}_{timestamp}.csv"
+    w.files.upload(
+        path,
+        io.BytesIO(data),
+        overwrite=True
+    )
+    return path  #the filepath created in /Volumes
+    
 
 
 
-# /drivers
 
-reponse = requests.get(f"{BASE_URL}/drivers")
-response.raise_for_status()
-data = response.json()
+# === Ingest ===
 
-with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    with conn.cursor() as cur:
-        before = cur.execute("SELECT COUNT(*) FROM raw.drivers").fetchone()[0]
-        cur.executemany("""
-            INSERT INTO raw.drivers (session_key, driver_number, payload)
-            VALUES (%s, %s, %s)
-            ON CONFLICT DO UPDATE
-            SET payload = EXCLUDE.payload,
-                fetched_at = now()
-        """, [(d["session_key"], d["driver_number"], Jsonb(d)) for d in data],
-        )
-
-with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    conn.execute(Path("transform/clean_drivers.sql").read_text())
+for endpoint in ["sessions", "drivers"]:
+    path = upload(endpoint, fetch(endpoint))
+    print(f"uploaded {path}")
